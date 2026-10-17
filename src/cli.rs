@@ -157,6 +157,41 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     }
 
+    #[test]
+    fn max_input_size_is_16_mib() {
+        assert_eq!(MAX_INPUT_SIZE, 16_777_216);
+    }
+
+    #[test]
+    fn bounded_reader_accepts_exactly_max_size() {
+        let input = vec![b'x'; 8];
+
+        assert_eq!(
+            read_bounded_utf8(Cursor::new(input), 8).unwrap(),
+            "xxxxxxxx"
+        );
+    }
+
+    #[test]
+    fn file_input_accepts_regular_files() {
+        let directory = std::env::temp_dir().join(format!(
+            "sloppy-syntax-file-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let path = directory.join("plain.txt");
+        fs::write(&path, "plain text").unwrap();
+
+        let result = read_text_file(&path);
+
+        fs::remove_dir_all(directory).unwrap();
+        assert_eq!(result.unwrap(), "plain text");
+    }
+
     #[cfg(unix)]
     #[test]
     fn file_input_rejects_symbolic_links() {

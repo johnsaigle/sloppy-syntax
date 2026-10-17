@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 
-use crate::analysis::{MatchResult, analyze, collect_matches, sentence_bounds, slop_score};
+use crate::analysis::{
+    MatchResult, analyze, build_regions, collect_matches, sentence_bounds, slop_score,
+};
 use crate::patterns::{Pattern, build_patterns};
 
 const EXAMPLE: &str = "We rebuilt the editor from the ground up. No sign-ups, no downloads, no hassle \u{2014} just paste your text and start writing. Everything runs locally in your browser.
@@ -916,4 +918,485 @@ fn test_text_length_counts_characters() {
     let patterns = build_patterns();
     let output = analyze("café", &patterns, &[]);
     assert_eq!(output.text_length, 4);
+}
+
+#[test]
+fn test_sentence_bounds_include_closing_quotes() {
+    let t = "He said \u{201c}sit with that.\u{201d} Then left.";
+    let start = t.find("sit").unwrap();
+    let end = t.find("that").unwrap() + 4;
+    let (s, e) = sentence_bounds(t, start, end);
+    assert_eq!(&t[s..e], "He said \u{201c}sit with that.\u{201d}");
+}
+
+#[test]
+fn test_sentence_bounds_end_at_newline() {
+    let t = "Hi.\nalpha beta\ngamma";
+    let (s, e) = sentence_bounds(t, 4, 9);
+    assert_eq!(s, 4);
+    assert_eq!(e, 14, "sentence ends before the newline");
+}
+
+#[test]
+fn test_sentence_bounds_keep_match_leading_whitespace() {
+    // The match span starts on a blank byte right after a terminator; the
+    // leading-trim loop must stop at the match start.
+    let t = "A.  match";
+    let (s, e) = sentence_bounds(t, 3, 9);
+    assert_eq!(s, 3);
+    assert_eq!(e, 9);
+}
+
+fn region_match(start: usize, end: usize) -> MatchResult {
+    MatchResult {
+        pattern: "test".into(),
+        pattern_name: "test".into(),
+        weight: 1,
+        start,
+        end,
+        text: String::new(),
+        count: None,
+        badge: None,
+        badge_title: None,
+        sentence: String::new(),
+    }
+}
+
+#[test]
+fn test_build_regions_merges_same_sentence_matches() {
+    let t = "Aaa bbb ccc. No fluff, no filler also here. Tail.";
+    let start1 = t.find("No fluff").unwrap();
+    let start2 = t.find("here").unwrap();
+    let start3 = t.find("Tail").unwrap();
+    let m1 = region_match(start1, start1 + 8);
+    let m2 = region_match(start2, start2 + 4);
+    let m3 = region_match(start3, start3 + 4);
+
+    let regions = build_regions(t, &[m1, m2, m3]);
+
+    assert_eq!(regions.len(), 2, "matches 1 and 2 share a sentence");
+    assert_eq!(regions[0].2, vec![0, 1]);
+    assert_eq!(regions[1].2, vec![2]);
+    assert_eq!(regions[0].0, start1, "region starts at the sentence start");
+    assert_eq!(
+        regions[0].1,
+        t.find("here.").unwrap() + 5,
+        "region ends at sentence end"
+    );
+}
+
+#[test]
+fn test_per_pattern_counts_and_stats() {
+    let patterns = build_patterns();
+    let text = "No fluff, no filler. Sit with that for a moment.";
+    let output = analyze(text, &patterns, &[]);
+
+    assert_eq!(output.stats.per_pattern.get("no-chain"), Some(&1));
+    assert_eq!(output.stats.per_pattern.get("sit-with"), Some(&1));
+    assert_eq!(output.stats.total_matches, 2);
+    assert_eq!(output.stats.flagged_sentences, 2);
+    assert_eq!(output.stats.chain_items, 2);
+}
+
+#[test]
+fn test_url_spans_trim_trailing_punctuation() {
+    use crate::patterns::{in_url_span, url_spans};
+
+    let spans = url_spans("See https://example.com. Now");
+    assert_eq!(spans, vec![(4, 23)], "trailing period is not part of the URL");
+
+    let spans = url_spans("Visit www.example.com, ok");
+    assert_eq!(spans, vec![(6, 21)], "trailing comma is not part of the URL");
+
+    // Exact adjacency must not count as overlap.
+    assert!(!in_url_span(&[(0, 5)], 5, 8));
+    assert!(!in_url_span(&[(3, 8)], 0, 3));
+    assert!(in_url_span(&[(0, 5)], 4, 8));
+    assert!(in_url_span(&[(3, 8)], 0, 4));
+}
+
+#[test]
+fn test_semicolon_match_spans() {
+    let patterns = build_patterns();
+    let semi = find_pattern(&patterns, "semicolon-in-sentence");
+
+    let found = (semi.finder)("A b; c d.");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].start, 3);
+    assert_eq!(found[0].end, 4);
+}
+
+#[test]
+fn test_semicolons_survive_ellipsis_terminators() {
+    let patterns = build_patterns();
+    let semi = find_pattern(&patterns, "semicolon-in-sentence");
+    let combo = find_pattern(&patterns, "semicolon-and-emdash");
+
+    let text = "First; second part\u{2026}";
+    assert_eq!((semi.finder)(text).len(), 1);
+    assert!((combo.finder)(text).is_empty());
+}
+
+const OVERLOAD_PAD: &str =
+    " and many ordinary words follow to make sure the sentence clears the twenty word threshold.";
+
+fn word_count(text: &str) -> usize {
+    text.split_whitespace()
+        .filter(|word| word.chars().any(char::is_alphabetic))
+        .count()
+}
+
+#[test]
+fn test_overloaded_asides_span() {
+    let patterns = build_patterns();
+    let pattern = find_pattern(&patterns, "overloaded-asides");
+    let sample = "-- 'WormholeMessage'. The message carries the emitter's identity components\n\
+-- (the watcher derives the 32-byte address as keccak256 over them); the second\n\
+-- publish addresses the sequence-bumped successor directly via the cid\n\
+-- 'PublishMessage' returns — no ACS re-resolution needed.";
+
+    let found = (pattern.finder)(sample);
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        found[0].start,
+        sample.find("(the watcher").unwrap(),
+        "match starts at the first marker"
+    );
+    assert_eq!(
+        found[0].end,
+        sample.find('\u{2014}').unwrap() + 3,
+        "match ends after the last marker"
+    );
+}
+
+#[test]
+fn test_overloaded_asides_count_line_start_dashes() {
+    // A mid-line "--" is a real dash marker (nothing before it on the line).
+    let patterns = build_patterns();
+    let pattern = find_pattern(&patterns, "overloaded-asides");
+    let text = format!(
+        "The watcher derives the address (from the emitter identity) here; the publisher -- then routes the message directly through without resolving anything again now{OVERLOAD_PAD}"
+    );
+    assert_eq!((pattern.finder)(&text).len(), 1);
+}
+
+#[test]
+fn test_overloaded_asides_ignores_dash_at_text_start() {
+    // A "--" at the very start of the sentence is a comment prefix.
+    let patterns = build_patterns();
+    let pattern = find_pattern(&patterns, "overloaded-asides");
+    let text = "-- (the watcher derives the address from it) here; the publisher sends the message onward through the routing layer without any extra work at all.";
+
+    assert!((pattern.finder)(text).is_empty());
+}
+
+#[test]
+fn test_overloaded_asides_ignores_attached_dashes() {
+    let patterns = build_patterns();
+    let pattern = find_pattern(&patterns, "overloaded-asides");
+
+    // Em-dash attached to the word on its left.
+    let text = format!(
+        "The watcher derives the address (from the emitter identity) here; emitter— based routing sends everything through without resolving any component again now{OVERLOAD_PAD}"
+    );
+    assert!(
+        (pattern.finder)(&text).is_empty(),
+        "left-attached em-dash is not an aside"
+    );
+
+    // Em-dash attached to the word on its right.
+    let text = format!(
+        "The watcher derives the address (from the emitter identity) here; the emitter —based routing sends everything through without resolving any component again now{OVERLOAD_PAD}"
+    );
+    assert!(
+        (pattern.finder)(&text).is_empty(),
+        "right-attached em-dash is not an aside"
+    );
+
+    // "--" attached to the word on its right.
+    let text = format!(
+        "The watcher derives the address (from the emitter identity) here; the emitter --based routing sends everything through without resolving any component again now{OVERLOAD_PAD}"
+    );
+    assert!(
+        (pattern.finder)(&text).is_empty(),
+        "right-attached double dash is not an aside"
+    );
+
+    // A "--" at the very end of the sentence is still an aside marker.
+    let text = format!(
+        "The watcher derives the address (from the emitter identity) here; the publisher routes the message directly through without resolving anything else --"
+    );
+    assert_eq!((pattern.finder)(&text).len(), 1);
+}
+
+#[test]
+fn test_overloaded_asides_counts_two_markers_only_once() {
+    let patterns = build_patterns();
+    let pattern = find_pattern(&patterns, "overloaded-asides");
+
+    // Exactly two different kinds of markers: below the threshold.
+    let text = format!(
+        "The watcher derives (the address from it) here; the publisher sends the message onward through the routing layer without any extra work at all{OVERLOAD_PAD}"
+    );
+    assert!((pattern.finder)(&text).is_empty());
+
+    // Three markers of the same kind: also below the threshold.
+    let text = "The watcher derives the address from the emitter; the publisher routes the message; the watcher hashes the components; nothing else happens here at all.";
+    assert!((pattern.finder)(text).is_empty());
+}
+
+#[test]
+fn test_overloaded_asides_prefers_outer_parenthetical() {
+    let patterns = build_patterns();
+    let pattern = find_pattern(&patterns, "overloaded-asides");
+
+    // The outer parenthetical carries the aside; its inner one is too short.
+    let text = format!(
+        "(alpha beta gamma) done; the watcher (x (yy)) hashes — many ordinary words follow to make sure this sentence clears the twenty word threshold{OVERLOAD_PAD}"
+    );
+    let found = (pattern.finder)(&text);
+    assert_eq!(found.len(), 1);
+}
+
+#[test]
+fn test_overloaded_asides_needs_word_inside_parenthetical() {
+    let patterns = build_patterns();
+    let pattern = find_pattern(&patterns, "overloaded-asides");
+
+    // A one-word parenthetical preceded by a letter is not a two-word aside.
+    let text = format!(
+        "here; the x(go) value — and many ordinary words follow to easily reach the twenty word threshold in this particular sentence{OVERLOAD_PAD}"
+    );
+    assert!((pattern.finder)(&text).is_empty());
+}
+
+#[test]
+fn test_overloaded_asides_span_ends_at_last_marker() {
+    let patterns = build_patterns();
+    let pattern = find_pattern(&patterns, "overloaded-asides");
+
+    // Semicolon is the final marker; the span must include it exactly.
+    let text = format!(
+        "\u{2014} the system (per shard too) here; and the rest of the sentence goes on for quite a while indeed{OVERLOAD_PAD}"
+    );
+    let found = (pattern.finder)(&text);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].start, text.find('\u{2014}').unwrap());
+    assert_eq!(found[0].end, text.find(';').unwrap() + 1);
+}
+
+#[test]
+fn test_overloaded_asides_parenthetical_is_inclusive_when_last() {
+    let patterns = build_patterns();
+    let pattern = find_pattern(&patterns, "overloaded-asides");
+    let text = format!(
+        "The watcher routes the message; the publisher hashes — and then records the result (per shard value) {OVERLOAD_PAD}"
+    );
+    let found = (pattern.finder)(&text);
+    assert_eq!(found.len(), 1);
+    let close = text.find("value)").unwrap() + "value)".len();
+    assert_eq!(found[0].end, close);
+}
+
+#[test]
+fn test_overloaded_asides_handles_unicode_sentence_terminator() {
+    let patterns = build_patterns();
+    let pattern = find_pattern(&patterns, "overloaded-asides");
+    let text = "The watcher records the address (per shard value); the publisher routes the result — and many ordinary words follow to clear the threshold…";
+    assert_eq!((pattern.finder)(text).len(), 1);
+}
+
+#[test]
+fn test_overloaded_asides_nested_parentheses_count_outer_marker() {
+    let patterns = build_patterns();
+    let pattern = find_pattern(&patterns, "overloaded-asides");
+    let text = format!(
+        "The watcher records (x (yy)) and then routes the result; the publisher hashes — many ordinary words follow to clear the threshold{OVERLOAD_PAD}"
+    );
+    assert_eq!((pattern.finder)(&text).len(), 1);
+}
+
+#[test]
+fn test_overloaded_asides_word_count_boundaries() {
+    let patterns = build_patterns();
+    let pattern = find_pattern(&patterns, "overloaded-asides");
+
+    // Exactly 19 words with three markers: not flagged.
+    let nineteen =
+        "One two three four five six seven eight nine ten eleven twelve thirteen (fourteen fifteen) sixteen; seventeen — eighteen nineteen.";
+    assert_eq!(word_count(nineteen), 19);
+    assert!((pattern.finder)(nineteen).is_empty());
+
+    // Exactly 20 words with three markers: the threshold is "fewer than 20",
+    // so a 20-word sentence is processed and flagged.
+    let twenty =
+        "One two three four five six seven eight nine ten eleven twelve thirteen (fourteen fifteen) sixteen; seventeen — eighteen nineteen twenty.";
+    assert_eq!(word_count(twenty), 20);
+    assert_eq!((pattern.finder)(twenty).len(), 1);
+
+    // 21 words with three markers: flagged.
+    let twenty_one =
+        "One two three four five six seven eight nine ten eleven twelve thirteen (fourteen fifteen) sixteen; seventeen — eighteen nineteen twenty done.";
+    assert_eq!(word_count(twenty_one), 21);
+    assert_eq!((pattern.finder)(twenty_one).len(), 1);
+}
+
+#[test]
+fn test_unicode_typography_span_and_boundaries() {
+    let patterns = build_patterns();
+    let pattern = find_pattern(&patterns, "unicode-typography");
+
+    // Match span covers exactly the first typographic mark.
+    let text = "The condition is ready ∧ valid ∨ authorized ‖ approved.";
+    let found = (pattern.finder)(text);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].start, text.find('\u{2227}').unwrap());
+    assert_eq!(found[0].end, text.find('\u{2227}').unwrap() + 3);
+
+    // An em-dash at the very start of the sentence is surrounded by
+    // whitespace on both sides (start-of-text counts as whitespace).
+    let text = "\u{2014} alpha — beta";
+    let found = (pattern.finder)(text);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].count, Some(2));
+
+    // A right-attached em-dash is not a typography mark, so a single
+    // remaining mark stays below the threshold.
+    let text = "aaaa \u{2014}b \u{2016} c";
+    assert!((pattern.finder)(text).is_empty());
+
+    // No letters at all: not English prose, not flagged.
+    assert!((pattern.finder)("\u{2014} \u{2014}").is_empty());
+}
+
+#[test]
+fn test_alliteration_cluster_span_and_best_run() {
+    let patterns = build_patterns();
+    let single = find_pattern(&patterns, "alliteration");
+
+    // The cluster span covers the full run of same-onset words.
+    let text = "Clear, concise, compelling communication matters.";
+    let found = (single.finder)(text);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].start, 0);
+    assert_eq!(
+        found[0].end,
+        text.find("communication").unwrap() + "communication".len()
+    );
+
+    // Two same-onset runs in one sentence: the longer run wins.
+    let text = "tap tip dog cat fox tub tad tow";
+    let found = (single.finder)(text);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].count, Some(3), "the 3-word run is the best cluster");
+    assert_eq!(found[0].start, text.find("tub").unwrap());
+
+    // Two disjoint 3-word runs: the first one is reported.
+    let text = "tap tip top dog cat fox tad tip top";
+    let found = (single.finder)(text);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].start, 0);
+    assert_eq!(found[0].end, text.find("top").unwrap() + 3);
+}
+
+#[test]
+fn test_alliteration_handles_unicode_sentence_terminator() {
+    let patterns = build_patterns();
+    let pattern = find_pattern(&patterns, "alliteration");
+    let found = (pattern.finder)("Clear, concise, compelling communication matters\u{2026}");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].count, Some(4));
+}
+
+#[test]
+fn test_stacked_questions_span_and_minimum() {
+    let patterns = build_patterns();
+    let p = find_pattern(&patterns, "stacked-questions");
+
+    // Leading whitespace in the match is trimmed from the span.
+    let found = (p.finder)("  a? b?");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].start, 2);
+    assert_eq!(found[0].count, Some(2));
+
+    // A single question is not a chain.
+    assert!((p.finder)("Just one question here? Yes.").is_empty());
+    assert_eq!((p.finder)("One? Two? Three?").len(), 1);
+}
+
+#[test]
+fn test_sentence_anaphora_span_and_gaps() {
+    let patterns = build_patterns();
+    let p = find_pattern(&patterns, "sentence-anaphora");
+
+    let text =
+        "Maybe nobody needed the importer. Maybe the shortcut confused people. Maybe the redesign was overdue.";
+    let found = (p.finder)(text);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].start, 0);
+    assert_eq!(found[0].end, text.len());
+    assert_eq!(found[0].count, Some(3));
+
+    // A different sentence-opener breaks the run even when adjacent.
+    assert!(
+        (p.finder)("Maybe a. Maybe b. Other c. Maybe d.").is_empty()
+    );
+
+    // Three blank lines produce a gap of 4 bytes, which breaks the run.
+    let text = "Maybe up.\n\n\n\nMaybe up.\n\n\n\nMaybe up.";
+    assert!(
+        (p.finder)(text).is_empty(),
+        "a 4-byte gap separates anaphora runs"
+    );
+
+    // A sentence whose first word is checked against the URL spans is
+    // excluded from runs; verified directly on the finder because the full
+    // anaphora span overlaps a URL (collect_matches would drop it anyway).
+    // A word span stretched over the URL must not swallow the sentence...
+    let text = "Intro. Maybe https://xcom up. Maybe down. Maybe out.";
+    let found = (p.finder)(text);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].count, Some(3));
+
+    // ...and a run whose member starts right after a URL stays intact.
+    let text = "https://ab.com Q.Maybe up. Maybe down. Maybe out.";
+    let found = (p.finder)(text);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].count, Some(3));
+}
+
+#[test]
+fn test_echo_triad_span_and_gaps() {
+    let patterns = build_patterns();
+    let p = find_pattern(&patterns, "echo-triad");
+
+    // Echoing sentences whose shared 4-gram only exists inside URLs do not
+    // count, but prose echoes still do.
+    let text = "See https://a.com x y. See https://a.com z w.";
+    assert!((p.finder)(text).is_empty());
+
+    // A 3-byte gap between sentences still allows the echo run...
+    let text = "one two three four five.\n\n\none two three four nine.";
+    let found = (p.finder)(text);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].start, 0);
+
+    // ...but a 5-byte gap does not.
+    let text = "one two three four five.\n\n\n\n\none two three four nine.";
+    assert!(
+        (p.finder)(text).is_empty(),
+        "gap over 3 bytes breaks the echo run"
+    );
+}
+
+#[test]
+fn test_echo_does_not_use_url_words_as_shared_grams() {
+    let patterns = build_patterns();
+    let pattern = find_pattern(&patterns, "echo-triad");
+    let text = "p https://a x y z w. q https://a x y z r.";
+    let found = (pattern.finder)(text);
+    assert!(found.is_empty(), "{found:?}");
+
+    let text = "p https a x y z w. q https://a x y z r.";
+    assert!((pattern.finder)(text).is_empty());
 }
