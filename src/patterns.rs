@@ -538,7 +538,9 @@ fn alliteration_clusters(
         let mut run_start = 0;
         while run_start < positions.len() {
             let mut run_end = run_start + 1;
-            while run_end < positions.len() && positions[run_end] - positions[run_end - 1] <= 3 {
+            // At most one non-alliterative word may sit between neighbours;
+            // scattered same-onset words are ordinary prose, not a chain.
+            while run_end < positions.len() && positions[run_end] - positions[run_end - 1] <= 2 {
                 run_end += 1;
             }
 
@@ -601,25 +603,20 @@ fn make_alliteration_finder(multiple: bool) -> impl Fn(&str) -> Vec<RawMatch> {
                 &words,
                 &url_spans,
             );
-            let pair_clusters: Vec<_> = clusters
+            // A qualifying group is a chain of three or more same-onset
+            // words. Pairs like "quick questions" or "careful consideration"
+            // occur naturally in prose, so only chains are alliteration.
+            let chains: Vec<_> = clusters
                 .iter()
-                .filter(|cluster| cluster.count >= 2)
+                .filter(|cluster| cluster.count >= 3)
                 .collect();
 
-            if pair_clusters.len() >= 2 {
-                if multiple {
-                    let start = pair_clusters
-                        .iter()
-                        .map(|cluster| cluster.start)
-                        .min()
-                        .unwrap();
-                    let end = pair_clusters
-                        .iter()
-                        .map(|cluster| cluster.end)
-                        .max()
-                        .unwrap();
-                    let count = pair_clusters.iter().map(|cluster| cluster.count).sum();
-                    let badge = pair_clusters
+            if multiple {
+                if chains.len() >= 2 {
+                    let start = chains.iter().map(|cluster| cluster.start).min().unwrap();
+                    let end = chains.iter().map(|cluster| cluster.end).max().unwrap();
+                    let count = chains.iter().map(|cluster| cluster.count).sum();
+                    let badge = chains
                         .iter()
                         .map(|cluster| format!("{} x{}", cluster.onset, cluster.count))
                         .collect::<Vec<_>>()
@@ -630,27 +627,23 @@ fn make_alliteration_finder(multiple: bool) -> impl Fn(&str) -> Vec<RawMatch> {
                         count: Some(count),
                         badge: Some(badge),
                         badge_title: Some(format!(
-                            "{} distinct alliterative groups in this sentence",
-                            pair_clusters.len()
+                            "{} distinct alliterative chains in this sentence",
+                            chains.len()
                         )),
                     });
                 }
-            } else if !multiple {
-                found.extend(
-                    clusters
-                        .iter()
-                        .filter(|cluster| cluster.count >= 3)
-                        .map(|cluster| RawMatch {
-                            start: cluster.start,
-                            end: cluster.end,
-                            count: Some(cluster.count),
-                            badge: Some(format!("{} x{}", cluster.onset, cluster.count)),
-                            badge_title: Some(format!(
-                                "{} nearby words begin with {}",
-                                cluster.count, cluster.onset
-                            )),
-                        }),
-                );
+            } else if chains.len() == 1 {
+                let cluster = chains[0];
+                found.push(RawMatch {
+                    start: cluster.start,
+                    end: cluster.end,
+                    count: Some(cluster.count),
+                    badge: Some(format!("{} x{}", cluster.onset, cluster.count)),
+                    badge_title: Some(format!(
+                        "{} nearby words begin with {}",
+                        cluster.count, cluster.onset
+                    )),
+                });
             }
 
             sentence_start = sentence_end;

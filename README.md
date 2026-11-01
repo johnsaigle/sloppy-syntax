@@ -92,8 +92,8 @@ The score is a density metric: weighted pattern hits per 100 words.
 | `bottom-line-heading` | "The Bottom Line" heading | 2 |
 | `em-dash-asides` | Repeated em-dash asides | 1 |
 | `unicode-typography` | Polished Unicode punctuation and logical symbols | 1 |
-| `alliteration` | Three or more nearby words with the same initial | 1 |
-| `multiple-alliteration` | Multiple alliterative groups in one sentence | 4 |
+| `alliteration` | Chain of three or more tightly grouped words with the same initial | 1 |
+| `multiple-alliteration` | Two or more alliterative chains in one sentence | 4 |
 | `sentence-final-obviously` | Sentence-final "obviously" | 1 |
 | `real-burden` | "Real operational burden" | 1 |
 | `narrower-claim` | "Narrower than that" | 2 |

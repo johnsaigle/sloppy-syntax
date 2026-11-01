@@ -562,6 +562,20 @@ fn test_alliteration() {
     );
     assert!((single.finder)("Very very very useful.").is_empty());
     assert!((multiple.finder)("Funny failure is possible.").is_empty());
+
+    // Two pairs of alliterative words happen naturally in prose and must
+    // not fire at all (issue #8: the rule fired on innocuous sentences).
+    assert!((single.finder)("Quick questions need careful consideration.").is_empty());
+    assert!((multiple.finder)("Quick questions need careful consideration.").is_empty());
+    assert!((multiple.finder)("We tested the tools and the documentation details.").is_empty());
+
+    // A chain still fires with one non-alliterative word between
+    // neighbours, but two intervening words break it up.
+    assert_eq!(
+        (single.finder)("The system can support several services.").len(),
+        1
+    );
+    assert!((single.finder)("The team tested every distinct toolchain again.").is_empty());
 }
 
 #[test]
@@ -569,15 +583,26 @@ fn test_multiple_alliterations_in_one_sentence() {
     let patterns = build_patterns();
     let single = find_pattern(&patterns, "alliteration");
     let multiple = find_pattern(&patterns, "multiple-alliteration");
-    let text =
-        "I didn't want to sandpaper the sentences into sameness, as that would be a funny failure.";
 
+    // Two alliterative chains in one sentence: the multiple pattern fires,
+    // the single one stays silent.
+    let text = "Simple systems save space, and the demo delivers durable data.";
     assert!((single.finder)(text).is_empty());
     let found = (multiple.finder)(text);
     assert_eq!(found.len(), 1);
-    assert_eq!(found[0].count, Some(5));
-    assert_eq!(found[0].badge.as_deref(), Some("s x3, f x2"));
+    assert_eq!(found[0].count, Some(8));
+    assert_eq!(found[0].badge.as_deref(), Some("s x4, d x4"));
     assert_eq!(multiple.weight, 4);
+
+    // One chain plus an incidental pair is reported by the single rule as
+    // a chain and not counted as multiple alliteration.
+    let text =
+        "I didn't want to sandpaper the sentences into sameness, as that would be a funny failure.";
+    let found = (single.finder)(text);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].count, Some(3));
+    assert_eq!(found[0].badge.as_deref(), Some("s x3"));
+    assert!((multiple.finder)(text).is_empty());
 
     assert!(
         (multiple.finder)("Simple systems save time. Funny failures happen elsewhere.").is_empty(),
