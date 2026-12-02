@@ -849,6 +849,25 @@ fn test_echo_triad() {
 }
 
 #[test]
+fn test_machine_speed() {
+    let patterns = build_patterns();
+    let p = find_pattern(&patterns, "machine-speed");
+
+    assert_eq!((p.finder)("Issues get triaged at machine speed.").len(), 1);
+    assert_eq!((p.finder)("Machine-speed iteration is the pitch.").len(), 1);
+    assert_eq!((p.finder)("It works at MACHINE SPEED.").len(), 1);
+
+    assert!(
+        (p.finder)("The machine speeds up once it is warm.").is_empty(),
+        "a verb after machine is not the phrase"
+    );
+    assert!(
+        (p.finder)("The batch takes hours, not seconds.").is_empty(),
+        "speed talk without the phrase is not flagged"
+    );
+}
+
+#[test]
 fn test_urls_are_not_flagged_as_prose() {
     let patterns = build_patterns();
     let all: HashSet<&str> = patterns.iter().map(|p| p.id).collect();

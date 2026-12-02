@@ -1278,5 +1278,11 @@ fn build_additional_patterns() -> Vec<Pattern> {
             weight: 3,
             finder: Box::new(make_echo_finder()),
         },
+        Pattern {
+            id: "machine-speed",
+            name: "\"Machine speed\"",
+            weight: 2,
+            finder: Box::new(make_regex_finder(r"(?i)\bmachine[-\s]speed\b")),
+        },
     ]
 }

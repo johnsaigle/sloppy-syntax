@@ -130,6 +130,7 @@ The score is a density metric: weighted pattern hits per 100 words.
 | `stacked-questions` | Stacked rhetorical questions | 2 |
 | `sentence-anaphora` | Repeated sentence openers | 3 |
 | `echo-triad` | Echoing sentence runs | 3 |
+| `machine-speed` | "Machine speed" | 2 |
 
 ## Library usage
 
