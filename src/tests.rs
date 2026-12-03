@@ -1167,9 +1167,9 @@ fn test_overloaded_asides_ignores_attached_dashes() {
     );
 
     // A "--" at the very end of the sentence is still an aside marker.
-    let text = format!(
+    let text =
         "The watcher derives the address (from the emitter identity) here; the publisher routes the message directly through without resolving anything else --"
-    );
+            .to_string();
     assert_eq!((pattern.finder)(&text).len(), 1);
 }
 

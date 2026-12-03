@@ -68,9 +68,8 @@ fn display(output: &sloppy_syntax::analysis::Output) {
         let badge = m
             .badge
             .as_deref()
-            .map(|b| format!(" [{b}]"))
-            .unwrap_or_default();
-        let chain = m.count.map(|c| format!(" ({c} items)")).unwrap_or_default();
+            .map_or_default(|b| format!(" [{b}]"));
+        let chain = m.count.map_or_default(|c| format!(" ({c} items)"));
         println!();
         println!(
             "  {} @ char {}-{}{}{}",
